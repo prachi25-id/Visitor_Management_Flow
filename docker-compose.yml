@@ -1,0 +1,73 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: identiqa_visitor_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-password}
+      POSTGRES_DB: visitor_management
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "6432:5432"
+    networks:
+      - identiqa_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d visitor_management"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${DOCKER_USERNAME:-identiqa}/visitor-app:${VERSION:-latest}
+    container_name: identiqa_visitor_app
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://postgres:${DB_PASSWORD:-password}@db:5432/visitor_management
+      TOKEN_SECRET: ${TOKEN_SECRET}
+      NODE_ENV: production
+      TZ: UTC
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:4000}
+      OTP_PROVIDER: ${OTP_PROVIDER:-twilio}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN}
+      TWILIO_VERIFY_SERVICE_SID: ${TWILIO_VERIFY_SERVICE_SID}
+      QR_PASS_EXPIRY_HOURS: ${QR_PASS_EXPIRY_HOURS:-12}
+    ports:
+      - "4000:4000"
+    networks:
+      - identiqa_internal
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "-c", "node server.js"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:4000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: identiqa_visitor_tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://app:4000 --metrics 0.0.0.0:2000 --protocol http2
+    networks:
+      - identiqa_internal
+    depends_on:
+      - app
+
+networks:
+  identiqa_internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
